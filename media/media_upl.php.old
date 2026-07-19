@@ -1,0 +1,336 @@
+<?PHP 
+/*
+	What this page does:
+		- Allows the userto upload pictures to the site
+		
+	Features:
+		~ Sanitizes picture before uploadeding to the server
+*/
+
+require_once('../includes/db_commands.php');
+require_once('../includes/global_functions.php');
+require_once('../includes/text_filter.php');
+require_once('../includes/constants.php');
+
+ini_set("memory_limit","32M");
+session_start();
+session_regenerate_id(true);
+db_connect('media');
+
+if(!empty($_SESSION['user_id']))
+{
+	$user_id = numbers_and_letters_only($_SESSION['user_id']); // Change
+	$privilege = $_SESSION['status']; // Assigned by the system during accoutn creation, so no need to sanitize
+	$username = numbers_and_letters_only($_SESSION['username']); // Change
+
+	// TO DO
+	// MAX Size 10MB - make it so that pic files have different sizing restrictions from swf files
+	// Impletement or dies fucntions to free up memory
+
+	// This makes it imposible for the user to stop the upload process while it's happening
+	ignore_user_abort(true); 
+
+	if (!empty($_POST['submit']))
+	{
+		$selected_album = !empty($_POST['select_album']) ? numbers_and_letters_only($_POST['select_album']) : '0';
+		// Check if the user has created any albums yet OR if the album exists
+		$execute = db_query("Select * from album where user_id='{$user_id}' AND id = '{$selected_album}'");
+	
+		$exists = mysql_num_rows($execute);
+		if($exists >= 0)
+		{
+			// File that was just uploaded into the temp folder
+			$file_in_temp_folder = $_FILES['file_upload']['tmp_name'];
+	
+			// Tells the program what type of file the user just uploaded
+			$file_mime = $_FILES['file_upload']['type'];
+	
+			
+			// This determines if the user attempted to upload an htaccess file
+			if (($_FILES['file_upload']['name']) == '.htaccess' || empty($_FILES['file_upload']['tmp_name']) || empty($_POST['tags']))
+			{
+				// if it is an htaccess file, the program rejects the user's inquiry
+				$_GET['message'] = "Upload did not succeed. Make sure the file's size is not over 1MB, it's either a jpg, gif or png, and that you remembers to add tags to your image.";
+				@unlink($_FILES['file_upload']['tmp_name']);	
+				unset ($_FILES);
+			}
+			else // everything seems ok
+			{
+				$file_size = $_FILES['file_upload']['size'];
+			
+				//if ($file_size <= 1048576)
+				//{
+					$generated_id = random_char_generator(ID_LENGTH);
+					$generated_id = chk_rand_duplicate ($generated_id, "SELECT file_name FROM uploaded_media WHERE file_name='{$generated_id}'");
+					/* this recreates the image and a thumbnail, throwing away the 
+					original image the user uploaded */
+					image_sanitization ($file_in_temp_folder, $file_mime, $generated_id, $user_id);
+				//}
+				//else
+				//{
+				//	echo $file_size;
+				//}
+			}
+		}
+		else
+		{
+			
+		}
+
+	}
+
+	echo @$_GET['message'] == 1 ? "Upload did not succeed. Make sure the file's size is not over 10MBs, it's either a jpg, gif or png, and that you remembers to add tags to your image.": @$_GET['message'];	// Output any message intented for the user
+	global_unset();
+}
+else
+{
+	// Session ID is not set which means the user isn't authenticated
+	redirect_to("index.php");
+
+}
+function image_sanitization ($file_in_temp_folder, $file_mime_type, $generated_name, $user_id)
+{
+	$new_file_name = ""; 
+	$file_type = "";
+	// First Security Check: make sure it's a real image
+	if (getimagesize($file_in_temp_folder))
+	{
+		// this block gets the size of the picture
+		$picsize = @getimagesize($file_in_temp_folder);
+		$source_x = $picsize[0];
+		$source_y  = $picsize[1];
+		
+		$sanitized_picture = imagecreatetruecolor($source_x, $source_y); // this is a blank canvas where the newly create image is going to be slapped on
+		
+		// this part calculates the size of the thumbnail
+		$new_width = THUMBNAIL_SIZE;
+		$new_height = floor( $source_y * ( $new_width / $source_x ) );
+		if ($new_height > THUMBNAIL_SIZE)
+		{
+			$new_width = floor( $source_x * ( THUMBNAIL_SIZE / $source_y ) );
+			$new_height = THUMBNAIL_SIZE;
+		}
+		$sanitized_thumbnail = imagecreatetruecolor($new_width, $new_height);	
+			
+		// This value is for calculating the transparancy value of the PNG/GIF image
+		$color = imagecolorallocate($sanitized_thumbnail, 255, 255, 255);	//white	
+			
+		// If the image is a JPG...
+		if ($file_mime_type == 'image/jpeg' || $file_mime_type == 'image/pjpeg')
+		{
+			// Automatically give it an extension of jpg and apply the appropriate names
+			$file_type = ".jpg";
+			$new_file_name = NORMAL_PIC_LOCATION . $generated_name . $file_type;
+			$thumb_file_name = THUMBNAIL_PIC_LOCATION . $generated_name .$file_type;
+			
+			// then recreate the image using the blank canvas (sanitized_picture)
+			$source_id = imagecreatefromjpeg($file_in_temp_folder);
+			$target_pic = imagecopyresampled($sanitized_picture,$source_id, 0,0,0,0, $source_x,$source_y, $source_x,$source_y);			
+			imagejpeg ($sanitized_picture, $new_file_name, JPEG_GIF_QUALITY);
+				
+			// create the thumbnail after recreating the image above
+			$target_pic = imagecopyresampled($sanitized_thumbnail,$source_id, 0,0,0,0, $new_width,$new_height,$source_x,$source_y);
+			imagejpeg ($sanitized_thumbnail, $thumb_file_name, JPEG_GIF_QUALITY);
+		}
+		// If the image is a GIF...
+		else if ($file_mime_type == 'image/gif')
+		{
+			// Automatically give it an extension of GIF and apply the appropriate names
+			$file_type = ".gif";
+			$new_file_name = NORMAL_PIC_LOCATION . $generated_name . $file_type;
+			$thumb_file_name = THUMBNAIL_PIC_LOCATION . $generated_name .$file_type;
+			//imagecolortransparent($sanitized_picture, $color); Check box will be applied to form
+			
+			// then recreate the image using the blank canvas (sanitized_picture)
+			$source_id = imagecreatefromgif($file_in_temp_folder);
+			$target_pic = imagecopyresampled($sanitized_picture,$source_id, 0,0,0,0, $source_x,$source_y, $source_x,$source_y);			
+			imagegif ($sanitized_picture, $new_file_name, JPEG_GIF_QUALITY);
+			
+			// create the thumbnail after recreating the image above
+			$target_pic = imagecopyresampled($sanitized_thumbnail,$source_id, 0,0,0,0, $new_width,$new_height,$source_x,$source_y);
+			imagegif ($sanitized_thumbnail, $thumb_file_name, JPEG_GIF_QUALITY);
+		}
+		// If the image is a PNG...
+		else if ($file_mime_type == 'image/png')
+		{
+			// Automatically give it an extension of GIF and apply the appropriate names
+			$file_type = ".png";
+			$new_file_name = NORMAL_PIC_LOCATION . $generated_name . $file_type;
+			$thumb_file_name = THUMBNAIL_PIC_LOCATION . $generated_name .$file_type;
+			//imagecolortransparent($sanitized_picture, $color);
+				
+			// then recreate the image using the blank canvas (sanitized_picture)
+			$source_id = imagecreatefrompng($file_in_temp_folder);
+			$target_pic = imagecopyresampled($sanitized_picture,$source_id, 0,0,0,0, $source_x,$source_y, $source_x,$source_y);			
+			imagepng ($sanitized_picture, $new_file_name, PNG_QUALITY);
+				
+			// create the thumbnail after recreating the image above
+			$target_pic = imagecopyresampled($sanitized_thumbnail,$source_id, 0,0,0,0, $new_width,$new_height,$source_x,$source_y);
+			imagepng ($sanitized_thumbnail, $thumb_file_name, PNG_QUALITY);
+		}
+		// If the file uploaded was a Flash file...
+		else if ($file_mime_type == 'application/x-shockwave-flash')
+		{
+			// then the file is an .swf file
+			$file_type = ".swf";
+			// throw away the name the user gave it and give it our own
+			$new_file_name = $upload_dir . $generated_name;
+			// then move the file to a safe place on the server
+			move_uploaded_file($file_in_temp_folder, $new_file_name);
+			// delete the file in the temp folder
+			unlink($file_in_temp_folder);
+			// and free up memory
+			unset($file_in_temp_folder, $filetype, $new_file_name);
+		}
+		else
+		{
+			redirect_to ('media_upl.php?message=1');
+		}
+			
+		// Data need for recording data in database
+		$ip_address			= sanitize($_SERVER['REMOTE_ADDR']);
+		date_default_timezone_set  (DEFAULT_TIME_ZONE);
+		$date_created		= DEFAULT_TIME. TIME_ZONE_PREFIX;
+			
+		// This part sorts out the pics from the flash files
+		$generated_name = $generated_name . $file_type;
+		if ($file_type == '.jpg' || $file_type == '.gif' || $file_type == '.png')
+		{
+			$file_type = substr ($file_type, 1, 3);
+		}
+		else
+		{
+			$file_type = 'swf';
+		}
+		
+		$album_id = !empty($_POST['select_album']) ? numbers_and_letters_only($_POST['select_album']) : '0';
+		// This first checks to see if the cat_id is really associated with the user
+		$execute = db_query("Select 
+		id 
+		from album 
+		where user_id='{$user_id}' and id='{$album_id}'");
+		
+		$anything_returned = mysql_num_rows($execute);
+		// If the query above returned something successfully, then it means the category_id belongs to the user
+		$file_upload_success = false;
+		if (file_exists($new_file_name))
+		{
+			$file_upload_success = true;
+		}	
+		if($anything_returned != '0' && $file_upload_success)
+		{
+			// If the value equals one, then make it so, anything else makes it a zero
+			$ratings_enabled 	= !empty($_POST['ratings_enabled']) ? 1 : 0;
+			$comments_enabled 	= !empty($_POST['comments_enabled']) ? 1 : 0;
+			$comments_rating_enabled= !empty($_POST['comment_rating_enabled']) ? 1 : 0;			
+			$visible 			= !empty($_POST['visible']) ? 1 : 0;
+			$description		= !empty($_POST['description']) ? max_length($_POST['description'], MAX_LENGTH_IMG_DESCRIPTION) : '';
+		
+			// This creates a record of the image uploaded into the server
+			db_query("Insert into uploaded_media 
+			(file_name, media_type, date_created, user_id, album_id, ip_address, ratings_enabled, comments_enabled, comment_rating_enabled, visible, written_content)
+			Values (
+			'{$generated_name}',
+			'{$file_type}',
+			'{$date_created}', 
+			'{$user_id}', 
+			'{$album_id}', 
+			'{$ip_address}',
+			'{$ratings_enabled}',
+			'{$comments_enabled}',
+			'{$comments_rating_enabled}',
+			'{$visible}',
+			'{$description}')");
+			
+			// This creates an entry in the image_tags table
+			$tags = max_length($_POST['tags'], MAX_LENGTH_TAGS);
+			$tags = strtolower($tags);
+			db_query("Insert into image_tags (file_name, tags) Values ('{$generated_name}','{$tags}')");
+			
+			// This creates an entry in the image_flags table
+			db_query("Insert into image_flags (file_name) Values ('{$generated_name}')");
+			
+			// This creates an entry in the votes table
+			db_query("Insert into image_votes (file_name) Values ('{$generated_name}')");
+			
+			@imagedestroy($sanitized_thumbnail);
+			@imagedestroy($source_id);
+		}
+		else
+		{
+			@imagedestroy($sanitized_thumbnail);
+			@imagedestroy($source_id);
+
+			// If the upload failed, delete the created images
+			unlink($new_file_name);
+			unlink($thumb_file_name);
+		}
+		unlink($_FILES['file_upload']['tmp_name']);
+		unset($_FILES, $date_created, $ip_address, $thumb_file_name, $file_type, $picsize, $source_x, $source_y, $source_id, $file_in_temp_folder, $target_id, $target_pic, $new_file_name, $new_width, $new_height);
+	}
+}
+
+?>
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+<title>Untitled Document</title>
+</head>
+
+<body>
+<?PHP
+// Check to see if the user created any categories for their pictures
+$execute = db_query("Select * from album where user_id='{$user_id}'");	
+$exists = mysql_num_rows($execute);
+
+// If there are no categories, then redirect the user away from this page
+if ($exists <= 0)
+{
+	redirect_to("../message.php?code=795");
+}
+
+?>
+<form action="" method="POST" enctype="multipart/form-data">
+  <p>
+    <input type="file" name="file_upload" />
+    <select name="select_album">
+      <?PHP
+		
+		$execute = db_query("Select * from album where user_id='{$user_id}'");
+			
+		while ($results = mysql_fetch_assoc($execute))
+		{
+			echo "<option value='{$results['id']}'>{$results['album_name']}</option>";
+		}
+		db_close();
+		
+		?>
+    </select>
+    <br />
+    <label>
+    <textarea name="description" id="textarea" cols="45" rows="5"></textarea>
+    </label>
+    <br />
+    tags:
+    <input type="input" name="tags" />
+    <br />
+    Comments Enabled?
+    <input type="checkbox" name="comments_enabled" id="checkbox" CHECKED/>
+    <br />
+    Comment Rating Enabled 
+    <input type="checkbox" name="comment_rating_enabled" id="checkbox4" checked="checked"/>
+    <br />
+    Ratings Enabled?
+    <input type="checkbox" name="ratings_enabled" id="checkbox2" CHECKED/> 
+    <br />
+    Visible?
+    <input type="checkbox" name="visible" id="checkbox3" CHECKED/>
+    <br />
+    <input type="submit" name="submit" value="Upload"/>
+    <input type="hidden" name="MAX_FILE_SIZE" value="1000000" />
+  </p>
+</form>
+
+</body>
+</html>
